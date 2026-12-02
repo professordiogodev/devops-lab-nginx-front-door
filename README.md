@@ -42,7 +42,7 @@ Marketing launches Clippy on Monday, and real traffic is coming. Today users mus
 **Time:** 75 min | **Cost:** free | **You need:** your Ubuntu environment with `sudo`. `sudo ./teardown.sh` removes the lab.
 
 > [!NOTE]
-> **New to web servers?** You will build one configuration file, `clippy.conf`, in small steps. Step 1 is already done in the file as a working example, and every other step has its place marked with a `TODO` comment. After each step you install the file, test it, and watch the result with `curl`. Hints are hidden behind "Show a hint"; open them when you are stuck.
+> **New to web servers?** You will build one configuration file, `clippy.conf`, in small steps. Step 1 is already done in the file as a working example, and every other step has its place marked with a `TODO` comment. After each step you install the file, test it, and watch the result with `curl`. Nginx is not covered in the lessons, so every step shows you the exact lines to write and explains what each one does. Your job is to put them in the right place, test them and understand them.
 
 <p align="center"><img src="assets/divider.svg" alt="" width="100%"></p>
 
@@ -150,49 +150,70 @@ nginx: configuration file /etc/nginx/nginx.conf test is successful
 
 Then `curl http://clippy.test/healthz` answers `{"status":"ok","version":"instance-a",...}`. Step 1 works.
 
-Now do the remaining steps, one at a time, each at its `TODO` in the file, and run the loop after each:
+Now do the remaining steps, one at a time. Each one shows **what to write**, **where it goes** (the `TODO` comment in `clippy.conf`) and **what each line means**. Run the loop after each step.
 
-| Step | What it must do | Directive hints |
-|------|-----------------|-----------------|
-| 2 | Tell the app who the real client is | three `proxy_set_header` lines: `Host`, `X-Real-IP`, `X-Forwarded-For` |
-| 3 | Balance over **both** instances | an `upstream clippy_app { ... }` block with two `server` lines, and `proxy_pass http://clippy_app;` |
-| 4 | Redirect `www.clippy.test` to `clippy.test` with a permanent redirect, keeping the path | a second `server` block, `return 301 ...;` |
-| 5 | Add `X-Content-Type-Options: nosniff` and `X-Frame-Options`, and hide the Nginx version | `add_header ... always;` and `server_tokens off;` |
+### Step 2. Tell the app who the real client is
 
-<details>
-<summary>Show a hint for step 2</summary>
-
-Each line has the form `proxy_set_header NAME VALUE;`. Nginx has ready-made variables for the values: `$host` (the name the client asked for), `$remote_addr` (the client's IP) and `$proxy_add_x_forwarded_for` (the list of IPs the request went through).
-
-</details>
-
-<details>
-<summary>Show a hint for step 3</summary>
-
-An upstream block lists the servers behind one name:
+Without this, Clippy sees every request coming from Nginx (`127.0.0.1`) and never learns the visitor's address. Inside `location /`, at the Step 2 `TODO`, write:
 
 ```nginx
-upstream NAME {
-    server 127.0.0.1:PORT;
-    server 127.0.0.1:OTHERPORT;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Each line has the form `proxy_set_header NAME VALUE;`: "add this header to the request before passing it on". The words starting with `$` are **variables** that Nginx fills in for every request:
+
+| Variable | Holds |
+|----------|-------|
+| `$host` | the name the client asked for (`clippy.test`) |
+| `$remote_addr` | the client's IP address |
+| `$proxy_add_x_forwarded_for` | the list of IPs the request went through, with the client's added |
+
+### Step 3. Balance over both instances
+
+Two changes. First, **above** the `server` block, at the Step 3 `TODO`, define the group of servers (an **upstream**) and give it a name:
+
+```nginx
+upstream clippy_app {
+    server 127.0.0.1:8001;
+    server 127.0.0.1:8002;
 }
 ```
 
-</details>
+Each `server` line is one instance (its address and port). Second, inside `location /`, point `proxy_pass` at the group's name instead of one address (replace the line from step 1):
 
-<details>
-<summary>Show a hint for step 4</summary>
+```nginx
+proxy_pass http://clippy_app;
+```
 
-A server block that only redirects needs three lines inside: `listen 80;`, `server_name` with the www name, and `return 301 http://clippy.test$request_uri;` (`$request_uri` is the path and query the client asked for, so `/stats` stays `/stats`).
+The name `clippy_app` must be identical in both places. With no other setting, Nginx uses **round robin**: A, B, A, B...
 
-</details>
+### Step 4. Redirect `www` to the main name
 
-<details>
-<summary>Show a hint for step 5</summary>
+At the Step 4 `TODO` (outside the existing `server` block, above it) add a **second** `server` block that does nothing but redirect:
 
-`server_tokens off;` goes directly inside the `server` block (it stops Nginx from announcing its version in the `Server:` header and on error pages). The headers have the form `add_header NAME "VALUE" always;`, for example `add_header X-Content-Type-Options "nosniff" always;` and `add_header X-Frame-Options "DENY" always;`. `always` makes Nginx add the header on error pages too. Check with `curl -i http://clippy.test/healthz`: the headers appear in the answer, and `Server: nginx` has no version number.
+```nginx
+server {
+    listen 80;
+    server_name www.clippy.test;
+    return 301 http://clippy.test$request_uri;
+}
+```
 
-</details>
+`server_name` decides which block answers: a request for `www.clippy.test` lands here. `return 301 URL;` answers "moved permanently, go to this URL". `$request_uri` is the path and query the client asked for, so `/stats` stays `/stats`.
+
+### Step 5. Security headers and a hidden version
+
+Inside the `server` block for `clippy.test` (not `location`), at the Step 5 `TODO`:
+
+```nginx
+server_tokens off;
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+```
+
+`server_tokens off;` stops Nginx from announcing its version number in the `Server:` header and on error pages (an attacker should not learn which version to attack). `add_header NAME "VALUE" always;` puts a header on every answer: `nosniff` tells browsers not to guess a file's type, and `DENY` forbids showing your site inside somebody else's page (clickjacking). `always` adds them to error pages too. Check with `curl -i http://clippy.test/healthz`: the headers appear and `Server: nginx` has no version number.
 
 > [!NOTE]
 > **Predict** After step 3, you send 10 requests to `/healthz`. Which instance answers each? Write down the pattern you expect, then run:
@@ -212,7 +233,7 @@ A server block that only redirects needs three lines inside: `listen 80;`, `serv
 > | You see | It means | Do this |
 > |---------|----------|---------|
 > | `nginx: [emerg] unexpected "}"` or `... directive "..." is not terminated by ";"` | a missing `;` on the line before | read the line number in the message, add the `;` |
-> | `nginx: [emerg] unknown directive "..."` | a typo in a directive name | compare it with the hint, letter by letter |
+> | `nginx: [emerg] unknown directive "..."` | a typo in a directive name | compare it with the snippet in the step, letter by letter |
 > | `host not found in upstream "clippy_app"` | `proxy_pass` uses the upstream name but the `upstream` block is missing or named differently | the two names must be identical |
 > | your change does not show up | you edited `clippy.conf` but did not copy and reload | run the three-line loop again |
 > | `502 Bad Gateway` while both instances should be up | an instance is down | `sudo /var/lib/clippy-nginx/instance.sh start a` (and `b`) |
@@ -242,7 +263,20 @@ for i in $(seq 10); do curl -s -o /dev/null -w '%{http_code} ' http://clippy.tes
 [error] 12112#12112: *41 connect() failed (111: Connection refused) while connecting to upstream, client: 127.0.0.1, server: clippy.test, request: "GET /healthz HTTP/1.1", upstream: "http://127.0.0.1:8001/healthz", host: "clippy.test"
 ```
 
-Which directives let Nginx notice and skip the dead server? Add them at the Part 3.1 `TODO`s: `max_fails` and `fail_timeout` go at the end of each `server` line in the upstream block (for example `server 127.0.0.1:8001 max_fails=1 fail_timeout=5s;`), and `proxy_next_upstream error timeout http_502;` in the `location`. Run the loop, then the 10 requests again: every answer should be `200`. Start A again afterwards: `sudo /var/lib/clippy-nginx/instance.sh start a`.
+You should see a mix of `200` and `502`: Nginx keeps sending every second request to the dead instance. Teach it to notice and skip a dead server. Change both `server` lines of the upstream block (they now end with two settings), and add one line inside `location /`, at the Part 3.1 `TODO`:
+
+```nginx
+upstream clippy_app {
+    server 127.0.0.1:8001 max_fails=1 fail_timeout=5s;
+    server 127.0.0.1:8002 max_fails=1 fail_timeout=5s;
+}
+```
+
+```nginx
+proxy_next_upstream error timeout http_502;
+```
+
+`max_fails=1 fail_timeout=5s` means "after 1 failure, treat this server as dead for 5 seconds". `proxy_next_upstream` means "when the chosen server fails with an error, a timeout or a 502, quietly retry the request on the other one". Run the loop, then the 10 requests again: every answer should be `200`. Start A again afterwards: `sudo /var/lib/clippy-nginx/instance.sh start a`.
 
 ### 3.2 (optional) Everything dies
 
@@ -263,10 +297,7 @@ sudo nano /var/www/clippy-errors/maintenance.html
 
 Write any HTML with a clear message of at least a sentence, for example `<html><body><h1>Clippy is taking a short break</h1><p>We are back in a minute. Your links are safe.</p></body></html>`. Save and quit.
 
-<details>
-<summary>Show a hint for wiring the page</summary>
-
-At the Part 3.2 `TODO` (inside the `server` block, outside the `location /` block):
+Now tell Nginx to use it. At the Part 3.2 `TODO` (inside the `server` block, outside `location /`):
 
 ```nginx
 error_page 502 503 504 /maintenance.html;
@@ -276,20 +307,13 @@ location = /maintenance.html {
 }
 ```
 
-`internal` means nobody can open `/maintenance.html` directly: Nginx only uses it for errors.
-
-</details>
+`error_page` says "for these errors, show this page". The `location =` block says where that page lives on disk (`root` plus the path), and `internal` means nobody can open `/maintenance.html` directly: Nginx only uses it for errors.
 
 Run the loop and call the site again: still a 502 status (that is honest), but with your page. Start both instances again.
 
 ### 3.3 (optional) The bot
 
-A scraper hammers the site. Add a rate limit of **5 requests per second per client IP**, with a `burst`, and make rejected requests return **429** (Too Many Requests).
-
-<details>
-<summary>Show a hint for the rate limit</summary>
-
-Two parts. At the top of the file (outside every block), define a zone that counts requests per IP:
+A scraper hammers the site. Add a rate limit of **5 requests per second per client IP**, with a `burst`, and make rejected requests return **429** (Too Many Requests). Two places. At the top of the file (outside every block, at the Part 3.3 `TODO`), define a zone that counts requests per IP:
 
 ```nginx
 limit_req_zone $binary_remote_addr zone=clippy:10m rate=5r/s;
@@ -302,7 +326,7 @@ limit_req zone=clippy burst=10 nodelay;
 limit_req_status 429;
 ```
 
-</details>
+The first line creates a 10 MB memory called `clippy` that remembers each client IP and allows 5 requests per second. `burst=10` lets a client go over the rate by up to 10 requests before being refused, and `nodelay` serves that burst immediately instead of spacing it out.
 
 Run the loop, then flood it yourself (60 requests as fast as possible, counted by status code):
 
